@@ -210,12 +210,12 @@ fn matfp_matches_the_model_bit_for_bit() {
 fn matfp_special_values_match_the_model() {
     let singles: Vec<u64> = SINGLES.iter().map(|&value| u64::from(value)).collect();
     let halves: Vec<u64> = HALVES.iter().map(|&value| u64::from(value)).collect();
-    let mut ran = 0;
-    for paths in harness::tiers()
-        .iter()
-        .filter(|paths| paths.tier() != Tier::Model)
-    {
-        ran += 1;
+    let Some(paths) =
+        harness::paths_for("matfp special values", &|paths| paths.tier() != Tier::Model)
+    else {
+        return;
+    };
+    for paths in &paths {
         for (kind, values, bytes, f16c) in [
             (4u64, &singles[..], 4, false),
             (7, &DOUBLES[..], 8, false),
@@ -259,5 +259,4 @@ fn matfp_special_values_match_the_model() {
             }
         }
     }
-    assert!(ran > 0, "no multiply-add path ran");
 }

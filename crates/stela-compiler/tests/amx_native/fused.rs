@@ -162,10 +162,11 @@ pub const DOUBLES: [u64; 18] = [
 #[test]
 fn add_only_modes_round_once_over_every_special_pair() {
     let singles: Vec<u64> = SINGLES.iter().map(|&value| u64::from(value)).collect();
-    for paths in harness::tiers()
-        .iter()
-        .filter(|paths| paths.tier() != Tier::Model)
-    {
+    let Some(paths) = harness::paths_for("add-only modes", &|paths| paths.tier() != Tier::Model)
+    else {
+        return;
+    };
+    for paths in &paths {
         for (operations, values, bytes) in [
             ([AmxOperation::Fma32, AmxOperation::Fms32], &singles[..], 4),
             ([AmxOperation::Fma64, AmxOperation::Fms64], &DOUBLES[..], 8),

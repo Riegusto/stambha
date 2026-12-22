@@ -69,13 +69,37 @@ const FEATURES: [&str; 3] = ["fma", "avx512f", "f16c"];
 /// The variable that marks tiers a host may lack.
 pub const STELA_AMX_OPTIONAL: &str = "STELA_AMX_OPTIONAL";
 
+/// A path the host lacks a feature for, left out because
+/// [`STELA_AMX_OPTIONAL`] names it. `paths` is what `Native::select` gives
+/// it; it is only matched against a test's filter, never executed.
+#[derive(Debug, Clone)]
+pub struct LeftOut {
+    pub paths: Paths,
+    /// The features the host lacks for it: its tier's, F16C, or both.
+    pub lacking: Vec<&'static str>,
+    /// Whether its tier's own feature (`fma`, `avx512f`) is among them.
+    pub tier_lacking: bool,
+}
+
+impl LeftOut {
+    /// The line that says which path was left out and what the host lacks.
+    pub fn note(&self) -> String {
+        format!(
+            "{} f16c={}: the host lacks {}",
+            self.paths.tier().name(),
+            self.paths.f16c,
+            self.lacking.join("+")
+        )
+    }
+}
+
 /// Every path the tests cover, on `host`: the model, FMA3 and AVX-512F
 /// tiers, each without and with F16C (a lower tier's instructions all exist
 /// on a higher host, so each runs where its features do). A path needing a
 /// feature `host` lacks is an error unless `optional` (a comma-separated
-/// [`STELA_AMX_OPTIONAL`] value) names that feature; then it is left out
-/// with a note. Gives the paths and the notes.
-pub fn paths_on(host: TargetCpu, optional: &str) -> Result<(Vec<Paths>, Vec<String>), String> {
+/// [`STELA_AMX_OPTIONAL`] value) names that feature; then it is left out.
+/// Gives the paths and the ones left out, which are the six together.
+pub fn paths_on(host: TargetCpu, optional: &str) -> Result<(Vec<Paths>, Vec<LeftOut>), String> {
     let optional: Vec<&str> = optional
         .split(',')
         .map(str::trim)
@@ -88,7 +112,7 @@ pub fn paths_on(host: TargetCpu, optional: &str) -> Result<(Vec<Paths>, Vec<Stri
         ));
     }
     let mut paths = Vec::new();
-    let mut notes = Vec::new();
+    let mut left_out = Vec::new();
     for (tier, base, feature) in [
         (Tier::Model, TargetCpu::Baseline, None),
         (Tier::Fma, TargetCpu::Baseline.with_fma(), Some("fma")),
@@ -100,14 +124,14 @@ pub fn paths_on(host: TargetCpu, optional: &str) -> Result<(Vec<Paths>, Vec<Stri
     ] {
         for f16c in [false, true] {
             let target = if f16c { base.with_f16c() } else { base };
-            let lacking: Vec<&str> = feature
-                .filter(|_| !host.supports(base))
+            let tier_feature = feature.filter(|_| !host.supports(base));
+            let lacking: Vec<&'static str> = tier_feature
                 .into_iter()
                 .chain((f16c && !host.supports(TargetCpu::F16c)).then_some("f16c"))
                 .collect();
+            let native = Native::select(target);
+            assert_eq!(native.tier(), tier, "the tier {target:?} selects");
             if lacking.is_empty() {
-                let native = Native::select(target);
-                assert_eq!(native.tier(), tier, "the tier {target:?} selects");
                 paths.push(Paths { native, f16c });
             } else if let Some(missing) = lacking.iter().find(|name| !optional.contains(name)) {
                 return Err(format!(
@@ -115,29 +139,89 @@ pub fn paths_on(host: TargetCpu, optional: &str) -> Result<(Vec<Paths>, Vec<Stri
                      host with it, or name it in {STELA_AMX_OPTIONAL} to leave its paths out"
                 ));
             } else {
-                notes.push(format!(
-                    "{} f16c={f16c}: the host lacks {}",
-                    tier.name(),
-                    lacking.join("+")
-                ));
+                left_out.push(LeftOut {
+                    paths: Paths { native, f16c },
+                    lacking,
+                    tier_lacking: tier_feature.is_some(),
+                });
             }
         }
     }
-    Ok((paths, notes))
+    Ok((paths, left_out))
 }
 
 /// [`paths_on`] this host with [`STELA_AMX_OPTIONAL`], noting each path it
 /// leaves out; a lacking tier not named there fails the test.
-pub fn tiers() -> Vec<Paths> {
+fn coverage() -> (Vec<Paths>, Vec<LeftOut>) {
     let optional = std::env::var(STELA_AMX_OPTIONAL).unwrap_or_default();
-    match paths_on(TargetCpu::detect(), &optional) {
-        Ok((paths, notes)) => {
-            for note in notes {
-                eprintln!("AMX native path left out ({STELA_AMX_OPTIONAL}): {note}");
-            }
-            paths
+    let (paths, left_out) =
+        paths_on(TargetCpu::detect(), &optional).unwrap_or_else(|error| panic!("{error}"));
+    for left_out in &left_out {
+        eprintln!(
+            "AMX native path left out ({STELA_AMX_OPTIONAL}): {}",
+            left_out.note()
+        );
+    }
+    (paths, left_out)
+}
+
+/// The paths [`coverage`] runs on this host.
+pub fn tiers() -> Vec<Paths> {
+    coverage().0
+}
+
+/// For a test that needs the paths `wanted` admits: the ones `paths` holds,
+/// or `None` when `left_out` holds every one, each for lacking its tier's
+/// own feature, so the test has nothing to run on this host (a path that
+/// lacks its tier and F16C both counts as lacking its tier: with F16C it
+/// still could not run). An error when `wanted` admits none of the six
+/// paths (the filter is wrong, not the host), and when a path it needs was
+/// left out for F16C alone (main.rs: the cases that need F16C fail with no
+/// F16C path). A `Some` is never empty.
+pub fn paths_for_in(
+    paths: &[Paths],
+    left_out: &[LeftOut],
+    wanted: &dyn Fn(&Paths) -> bool,
+) -> Result<Option<Vec<Paths>>, String> {
+    let admitted: Vec<Paths> = paths
+        .iter()
+        .copied()
+        .filter(|paths| wanted(paths))
+        .collect();
+    if !admitted.is_empty() {
+        return Ok(Some(admitted));
+    }
+    let needed: Vec<&LeftOut> = left_out
+        .iter()
+        .filter(|left_out| wanted(&left_out.paths))
+        .collect();
+    if needed.is_empty() {
+        return Err("the filter admits no path".into());
+    }
+    match needed.iter().find(|left_out| !left_out.tier_lacking) {
+        Some(left_out) => Err(format!(
+            "no path it needs ran: {}, and a case that needs F16C may not skip",
+            left_out.note()
+        )),
+        None => Ok(None),
+    }
+}
+
+/// [`paths_for_in`] on this host for the test `what`: the paths to run, or
+/// `None` after a note that the test has nothing to run (it returns), or a
+/// failed test.
+pub fn paths_for(what: &str, wanted: &dyn Fn(&Paths) -> bool) -> Option<Vec<Paths>> {
+    let (paths, left_out) = coverage();
+    match paths_for_in(&paths, &left_out, wanted) {
+        Ok(Some(paths)) => Some(paths),
+        Ok(None) => {
+            eprintln!(
+                "{what}: every path it needs was left out ({STELA_AMX_OPTIONAL}), so it has \
+                 nothing to run on this host"
+            );
+            None
         }
-        Err(error) => panic!("{error}"),
+        Err(error) => panic!("{what}: {error}"),
     }
 }
 
@@ -288,18 +372,21 @@ pub struct Case {
     pub forms: &'static [Form],
 }
 
-/// Run `case` through `run` on each path of [`tiers`] it runs on: for
+/// Run `case` through `run` on each path of [`paths_for`] it runs on: for
 /// every generation, operation and iteration, fresh registers from `fill`
 /// and an operand, then [`check`]. A refusal must be one `may_refuse`
 /// admits, and each form must have run natively at least its floor's
 /// number of times per path and generation, so that neither a wrong lane,
 /// a changed refusal, a leaked MXCSR nor a silent refusal passes. One
-/// generator runs through the whole case, in that order.
+/// generator runs through the whole case, in that order. Where
+/// [`paths_for`] left out every path the case runs on, it notes that and
+/// returns, checking nothing.
 pub fn differential(case: &Case, run: &Run) {
     let mut random = Random(case.seed);
-    let mut ran = 0;
-    for paths in tiers().iter().filter(|paths| (case.runs_on)(paths)) {
-        ran += 1;
+    let Some(paths) = paths_for(case.name, &case.runs_on) else {
+        return;
+    };
+    for paths in &paths {
         for &generation in case.generations {
             let mut covered = vec![0usize; case.forms.len()];
             for &operation in case.operations {
@@ -344,7 +431,6 @@ pub fn differential(case: &Case, run: &Run) {
             }
         }
     }
-    assert!(ran > 0, "{}: no path ran", case.name);
 }
 
 /// Registers of special f16 values in the low half of each 32-bit lane,

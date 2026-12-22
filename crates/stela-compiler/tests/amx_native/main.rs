@@ -10,8 +10,9 @@
 //! `f16c`, comma separated), which leaves its paths out with a note
 //! ([`harness::tiers`]). So on a host without AVX-512, such as most Intel
 //! client CPUs, run them, or `cargo xtask check`, with
-//! `STELA_AMX_OPTIONAL=avx512f`; the cases that need F16C fail with no F16C
-//! path at all.
+//! `STELA_AMX_OPTIONAL=avx512f`. A case whose every path was left out that
+//! way notes it and passes with nothing to run ([`harness::paths_for`]);
+//! the cases that need F16C fail with no F16C path at all.
 //!
 //! Run: `cargo test -p stela-compiler --test amx_native`; what each form
 //! costs on this host ([`costs`]): `cargo test -p stela-compiler --release

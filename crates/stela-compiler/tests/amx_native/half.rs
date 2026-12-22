@@ -78,14 +78,15 @@ fn vecfp_half_matches_the_model_bit_for_bit() {
 /// with every lane and with scattered lanes enabled.
 #[test]
 fn both_f16_row_kernels_give_the_same_bytes_at_ties() {
-    let tiers = harness::tiers();
     let path = |tier: Tier| {
-        tiers
-            .iter()
-            .find(|paths| paths.tier() == tier && paths.f16c)
-            .unwrap_or_else(|| panic!("no {} path with F16C", tier.name()))
+        harness::paths_for("both f16 row kernels", &|paths| {
+            paths.tier() == tier && paths.f16c
+        })
+        .map(|paths| paths[0])
     };
-    let (evex, vex) = (path(Tier::Avx512), path(Tier::Fma));
+    let (Some(evex), Some(vex)) = (path(Tier::Avx512), path(Tier::Fma)) else {
+        return;
+    };
     for (index, &x) in HALVES.iter().enumerate() {
         let mut registers = AmxRegisters::zeroed();
         for lane in 0..32 {
@@ -117,7 +118,7 @@ fn both_f16_row_kernels_give_the_same_bytes_at_ties() {
                 registers
             };
             assert!(
-                run(evex) == run(vex),
+                run(&evex) == run(&vex),
                 "x {x:#06x} {operation:?} {operand:#x}"
             );
         }
@@ -223,9 +224,10 @@ fn fma16_product_and_add_modes_round_once_over_every_special_pair() {
         .iter()
         .flat_map(|&z| HALVES.iter().map(move |&other| (z, other)))
         .collect();
-    let mut ran = 0;
-    for paths in harness::tiers().iter().filter(|paths| paths.f16c) {
-        ran += 1;
+    let Some(paths) = harness::paths_for("fma16 special pairs", &|paths| paths.f16c) else {
+        return;
+    };
+    for paths in &paths {
         for chunk in pairs.chunks(32) {
             let mut registers = AmxRegisters::zeroed();
             for (lane, &(z, other)) in chunk.iter().enumerate() {
@@ -255,7 +257,6 @@ fn fma16_product_and_add_modes_round_once_over_every_special_pair() {
             }
         }
     }
-    assert!(ran > 0, "no F16C path ran");
 }
 
 /// The unit test's seed, operands and floors (more than 500 of 6000 per
@@ -309,9 +310,10 @@ pub const HALVES: [u16; 24] = [
 /// every F16C path must complete natively in every generation.
 #[test]
 fn vecfp_half_rounds_once_at_ties_and_extremes() {
-    let mut ran = 0;
-    for paths in harness::tiers().iter().filter(|paths| paths.f16c) {
-        ran += 1;
+    let Some(paths) = harness::paths_for("vecfp half ties", &|paths| paths.f16c) else {
+        return;
+    };
+    for paths in &paths {
         for generation in GENERATIONS {
             let mut registers = AmxRegisters::zeroed();
             for (index, &x) in HALVES.iter().enumerate() {
@@ -339,5 +341,4 @@ fn vecfp_half_rounds_once_at_ties_and_extremes() {
             }
         }
     }
-    assert!(ran > 0, "no F16C path ran");
 }
